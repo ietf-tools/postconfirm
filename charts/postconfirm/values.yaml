@@ -146,6 +146,9 @@ postconfirm:
   remail_sender: verify@example.com
   mail_admin: admin@example.com
   log_level: INFO
+  # Hold mail with at least this many X-Spam-Level stars without sending a
+  # challenge. 0 turns it off.
+  spam_hold_level: 0
   # smtp_auth:
   #   existingSecretName: smtp-credentials
   #   usernameKey: username

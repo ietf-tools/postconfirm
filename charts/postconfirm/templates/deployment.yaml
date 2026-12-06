@@ -75,6 +75,8 @@ spec:
               value: {{ .Values.postconfirm.mail_admin }}
             - name: LOG_LEVEL
               value: {{ .Values.postconfirm.log_level }}
+            - name: SPAM_HOLD_LEVEL
+              value: '{{ .Values.postconfirm.spam_hold_level | default 0 }}'
             {{- with .Values.postconfirm.smtp_auth }}
             - name: SMTP_USERNAME
               valueFrom:
