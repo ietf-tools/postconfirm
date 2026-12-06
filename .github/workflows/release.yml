@@ -1,28 +1,65 @@
 name: Release Charts
 
+# Attaches the Helm chart to a published release and adds it to the chart
+# repository index on gh-pages. The release itself, with its notes, is written
+# by hand: see RELEASING.md. Publishing it creates the tag, which also starts
+# the image build in multi-build.yml.
+
 on:
-  push:
-    tags:
-      - "*"
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of an existing release to attach the chart to, for example 2.3.1
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  # Each run pushes to gh-pages, so runs must not overlap.
+  group: release-charts
+  cancel-in-progress: false
+
 jobs:
   release:
-    permissions:
-      contents: write
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
-      - name: Checkout
+      - name: Checkout the release tag
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          ref: refs/tags/${{ env.TAG }}
 
-      - name: Configure Git
+      - name: Check the chart version matches the tag
+        run: |
+          version=$(yq '.version' charts/postconfirm/Chart.yaml)
+          if [ "$version" != "$TAG" ]; then
+            echo "::error::charts/postconfirm/Chart.yaml has version '$version' but the release tag is '$TAG'. Bump the chart version and appVersion before releasing."
+            exit 1
+          fi
+          gh release view "$TAG" --json tagName > /dev/null
+
+      - name: Package the chart and attach it to the release
+        run: |
+          helm package charts/postconfirm --destination dist
+          gh release upload "$TAG" "dist/postconfirm-$TAG.tgz" --clobber
+
+      - name: Add the chart to the index on gh-pages
         run: |
           git config user.name "$GITHUB_ACTOR"
           git config user.email "$GITHUB_ACTOR@users.noreply.github.com"
-
-      - name: Run chart-releaser
-        uses: helm/chart-releaser-action@v1.7.0
-        with:
-          charts_dir: charts
-        env:
-          CR_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
+          git fetch --depth=1 origin gh-pages
+          git worktree add --detach pages FETCH_HEAD
+          # Existing entries keep their URLs; the new version points at this release.
+          helm repo index dist \
+            --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" \
+            --merge pages/index.yaml
+          cp dist/index.yaml pages/index.yaml
+          cd pages
+          git add index.yaml
+          git commit -m "Release postconfirm chart $TAG"
+          git push origin HEAD:gh-pages
