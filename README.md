@@ -114,6 +114,7 @@ Configuration
 | resend_confirmation | boolean          | Should a new challenge be sent if a new email is received whilst the sender is being challenged. Defaults to False. |
 | bulk_regex          | string           | Case-insensitive pattern for `Precedence` values treated as automated. Defaults to `(junk\|list\|bulk\|auto_reply)`. Use `(?!)` to never match. |
 | auto_submitted_regex | string          | Case-insensitive pattern for `Auto-Submitted` values treated as automated. Defaults to any value other than `no`.   |
+| spam_hold_level     | integer          | Mail with at least this many `*` in `X-Spam-Level` is held without a challenge. See [Mail marked as spam](#mail-marked-as-spam). Defaults to 0 (off). |
 
 ### Loop protection (RFC 3834)
 
@@ -124,6 +125,10 @@ A message is automated if it has an `Auto-Submitted` header with any value other
 * Mail to unprotected recipients, and mail from accepted senders, is not affected.
 
 `List-*` headers are not considered.
+
+### Mail marked as spam
+
+When `spam_hold_level` is set, a message whose `X-Spam-Level` has at least that many `*` (added by the spam filter milter, which must run before postconfirm) is treated like automated mail: if the sender would otherwise be challenged, the mail is held without a challenge and the sender's state does not change. This stops challenges going to spammers. A person whose first message is marked will not hear back until they send an unmarked message, which is challenged as normal; confirming then releases both. If several `X-Spam-Level` headers are present the highest counts. A challenge reply that is itself marked still confirms the sender.
 
 ### Legacy Configuration
 

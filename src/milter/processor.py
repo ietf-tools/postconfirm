@@ -68,6 +68,26 @@ def message_is_automated(headers: list[dict]) -> bool:
     return False
 
 
+def message_is_spam(headers: list[dict]) -> bool:
+    """
+    Determines if the spam filter has marked the message.
+
+    The filter runs before postconfirm and adds X-Spam-Level, one "*" per
+    point of score. The message counts as spam when that is at least
+    `spam_hold_level` stars; 0 or unset turns the check off. With several
+    X-Spam-Level headers the highest counts, so a sender cannot hide a mark
+    by adding their own lower one.
+    """
+    threshold = int(services["app_config"].get("spam_hold_level") or 0)
+
+    if threshold <= 0:
+        return False
+
+    levels = [entry.strip().count("*") for header, entry in headers if header.lower() == "x-spam-level"]
+
+    return max(levels, default=0) >= threshold
+
+
 def subject_is_challenge_response(subject: str) -> bool:
     if not subject:
         logger.debug("no subject")
@@ -389,6 +409,11 @@ async def process_message(session: Session) -> Union[Accept, Reject, Discard]:
 
         if is_automated and action != "confirm":
             logger.info(f"{macros['i']} inbound hold {mail_from} - message is automated, holding without challenge")
+            sender.hold_message(mail_as_text, mail_recipients)
+            return Discard()
+
+        if action != "confirm" and message_is_spam(mail_headers):
+            logger.info(f"{macros['i']} inbound spam_hold {mail_from} - message is marked as spam, holding")
             sender.hold_message(mail_as_text, mail_recipients)
             return Discard()
 
