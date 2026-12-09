@@ -9,9 +9,28 @@ class TestSender:
 
         sender.hold_message("a message", ["a@b.c"])
 
-        assert handler.stash["someone@example.org"] == [("a message", ["a@b.c"])]
+        assert handler.stash["someone@example.org"] == [("a message", ["a@b.c"], None, None)]
         assert "someone@example.org" not in handler.actions
         assert sender.get_refs() == []
+
+    def test_stash_records_both_addresses(self):
+        handler = MockHandler()
+        sender = Sender("p@example.com", handler)
+
+        sender.stash_message(
+            "m", ["e@f.g"], "r", envelope_from="bounces+x@list.example", header_from="p@example.com"
+        )
+
+        assert handler.stash["p@example.com"] == [("m", ["e@f.g"], "bounces+x@list.example", "p@example.com")]
+        assert list(sender.unstash_messages()) == [(["e@f.g"], "m", "bounces+x@list.example")]
+
+    def test_hold_records_both_addresses(self):
+        handler = MockHandler()
+        sender = Sender("p@example.com", handler)
+
+        sender.hold_message("m", ["e@f.g"], envelope_from="bounces+x@list.example", header_from="p@example.com")
+
+        assert handler.stash["p@example.com"] == [("m", ["e@f.g"], "bounces+x@list.example", "p@example.com")]
 
     def test_it_initializes(self):
         sender = Sender(defined_sender, MockHandler())

@@ -13,6 +13,7 @@ from kilter.service import Runner, Session
 
 from src import services
 from src.challenge import get_challenge
+from src.milter.dkim import dkim_identity, header_from_address
 from src.sender import Sender, get_sender
 
 logger = logging.getLogger(__name__)
@@ -289,17 +290,92 @@ def extract_message_id(mail_headers: list[dict]) -> Optional[str]:
 async def release_messages(sender: Sender) -> None:
     """
     Releases the stashed messages relating to the sender.
+
+    Each message is sent with the envelope sender it arrived with, so that
+    bounces go where its sender expects. Messages stashed before that was
+    recorded are sent with the sender's address.
     """
 
     # The sender is already marked as "accept", so anything left in the
     # stash after a cancellation would never be released
     with CancelScope(shield=True):
-        for (recipients, message) in sender.unstash_messages():
+        for (recipients, message, envelope_from) in sender.unstash_messages():
             logging.debug("Releasing message from %(sender)s to %(recipients)s", {
                 "sender": sender.get_email(),
                 "recipients": ', '.join(recipients)
             })
-            await services["remailer"].sendmail(recipients, message, sender.get_email())
+            await services["remailer"].sendmail(recipients, message, envelope_from or sender.get_email())
+
+
+def get_identity(mail_headers: list) -> Optional[str]:
+    """
+    Returns the header From address if rspamd verified it with DKIM (see
+    src.milter.dkim), or None to use the envelope sender. Always None unless
+    dkim_authserv_id is configured.
+    """
+    app_config = services["app_config"]
+
+    return dkim_identity(
+        mail_headers,
+        app_config.get("dkim_authserv_id") or "",
+        (app_config.get("dkim_alignment") or "strict").lower(),
+    )
+
+
+def choose_sender(identity: Optional[str], mail_from: str) -> Sender:
+    """
+    Returns the sender whose record decides what happens to the message.
+
+    That is the verified header From when there is one. Senders confirmed,
+    or listed, under their envelope address before this was used would
+    otherwise be challenged again, so when the header From has no decision
+    of its own (it is unknown, expired, or waiting on a challenge) an
+    accept, reject or discard recorded for the envelope is used instead.
+    """
+    envelope_sender = get_sender(mail_from)
+
+    if not identity:
+        return envelope_sender
+
+    sender = get_sender(identity)
+
+    if sender.get_email() == envelope_sender.get_email():
+        return sender
+
+    undecided = sender.get_action() in ("unknown", "expired", "confirm")
+
+    if undecided and envelope_sender.get_action() in ("accept", "reject", "discard"):
+        return envelope_sender
+
+    return sender
+
+
+def choose_response_sender(identity: Optional[str], mail_from: str, token: Optional[str]) -> Sender:
+    """
+    Returns the sender a challenge response is for, out of the verified
+    header From and the envelope sender. The challenge may have gone to
+    either, eg if DKIM verification failed for the original message but not
+    for the reply, and both may be waiting for one. The token is a hash of
+    the address it was sent to, so the sender it validates for is chosen.
+    If it validates for neither, the first one waiting is returned, so that
+    the response is rejected as invalid.
+    """
+    candidates = [get_sender(address) for address in (identity, mail_from) if address]
+    waiting = [candidate for candidate in candidates if candidate.get_action() == "confirm"]
+
+    for candidate in waiting:
+        if services["validator"].validate_token(candidate.email, token, candidate.get_refs()):
+            return candidate
+
+    return waiting[0] if waiting else candidates[0]
+
+
+def is_never_allowed(identity: Optional[str], mail_from: str) -> bool:
+    """
+    Returns True if either the verified header From or the envelope sender
+    is in the never_allow list.
+    """
+    return any(get_sender(address).is_never_allowed() for address in (identity, mail_from) if address)
 
 
 async def process_message(session: Session) -> Union[Accept, Reject, Discard]:
@@ -334,11 +410,14 @@ async def process_message(session: Session) -> Union[Accept, Reject, Discard]:
 
     Mail with a null return path can never be challenged, so it is rejected
     if a destination requires a challenge and accepted otherwise.
+
+    The sender is the envelope sender, unless rspamd verified the header
+    From with DKIM, in which case it is the header From (see get_identity,
+    choose_sender and choose_response_sender). The null path and outbound
+    checks always use the envelope.
     """
 
-    # First we set up our Sender
     mail_from = cleanup_mail(await session.envelope_from())
-    sender = get_sender(mail_from)
     remail_sender = services["app_config"].get("remail_sender")
 
     # Then we can gather the recipients. The order is determined by the
@@ -362,6 +441,12 @@ async def process_message(session: Session) -> Union[Accept, Reject, Discard]:
 
     is_automated = message_is_automated(mail_headers)
 
+    header_from = header_from_address(mail_headers)
+    identity = get_identity(mail_headers)
+
+    # Log lines keep the envelope in the same place, and add the identity
+    log_from = f"{mail_from} identity:{identity}" if identity and identity != mail_from.lower() else mail_from
+
     # Now we can determine the course of action
     #
     if mail_from == remail_sender:
@@ -380,23 +465,24 @@ async def process_message(session: Session) -> Union[Accept, Reject, Discard]:
 
     elif challenge_recipients and not is_challenge_response:
         # Process the sender
+        sender = choose_sender(identity, mail_from)
         action = sender.get_action()
 
         if action == "accept":
-            logger.info(f"{macros['i']} inbound accept {mail_from} - message is flagged, sender is marked for acceptance")
+            logger.info(f"{macros['i']} inbound accept {log_from} - message is flagged, sender is marked for acceptance")
             return Accept()
         elif action == "reject":
-            logger.info(f"{macros['i']} inbound reject {mail_from} - message is flagged, sender is marked for rejecting")
+            logger.info(f"{macros['i']} inbound reject {log_from} - message is flagged, sender is marked for rejecting")
             return Reject()
         elif action == "discard":
-            logger.info(f"{macros['i']} inbound discard {mail_from} - message is flagged, sender is marked for discarding")
+            logger.info(f"{macros['i']} inbound discard {log_from} - message is flagged, sender is marked for discarding")
             return Discard()
         elif action == "confirm":
-            logger.info(f"{macros['i']} inbound challenge {mail_from} - message is flagged, sender already has challenge inflight")
+            logger.info(f"{macros['i']} inbound challenge {log_from} - message is flagged, sender already has challenge inflight")
 
-        if sender.is_never_allowed():
+        if is_never_allowed(identity, mail_from):
             logger.info(
-                f"{macros['i']} inbound never_allow {mail_from} - message is flagged, sender is never allowed"
+                f"{macros['i']} inbound never_allow {log_from} - message is flagged, sender is never allowed"
             )
             return Discard()
 
@@ -408,23 +494,25 @@ async def process_message(session: Session) -> Union[Accept, Reject, Discard]:
         mail_as_text = reform_email_text(mail_headers, mail_body)
 
         if is_automated and action != "confirm":
-            logger.info(f"{macros['i']} inbound hold {mail_from} - message is automated, holding without challenge")
-            sender.hold_message(mail_as_text, mail_recipients)
+            logger.info(f"{macros['i']} inbound hold {log_from} - message is automated, holding without challenge")
+            sender.hold_message(mail_as_text, mail_recipients, envelope_from=mail_from, header_from=header_from)
             return Discard()
 
         if action != "confirm" and message_is_spam(mail_headers):
-            logger.info(f"{macros['i']} inbound spam_hold {mail_from} - message is marked as spam, holding")
-            sender.hold_message(mail_as_text, mail_recipients)
+            logger.info(f"{macros['i']} inbound spam_hold {log_from} - message is marked as spam, holding")
+            sender.hold_message(mail_as_text, mail_recipients, envelope_from=mail_from, header_from=header_from)
             return Discard()
 
         challenge_reference = extract_reference(mail_headers)
 
-        sender.stash_message(mail_as_text, mail_recipients, challenge_reference)
+        sender.stash_message(
+            mail_as_text, mail_recipients, challenge_reference, envelope_from=mail_from, header_from=header_from
+        )
 
         actions_to_challenge = ["unknown", "expired"]
 
         if action in actions_to_challenge:
-            logger.info(f"{macros['i']} inbound challenge {mail_from} - sender requires challenge")
+            logger.info(f"{macros['i']} inbound challenge {log_from} - sender requires challenge")
             await send_challenge(
                 sender, cleaned_subject, challenge_recipients, challenge_reference, extract_message_id(mail_headers)
             )
@@ -434,24 +522,25 @@ async def process_message(session: Session) -> Union[Accept, Reject, Discard]:
     elif is_challenge_response:
         # Process the response
         if is_automated:
-            logger.info(f"{macros['i']} inbound automated_response {mail_from} - automated mail cannot confirm a sender")
+            logger.info(f"{macros['i']} inbound automated_response {log_from} - automated mail cannot confirm a sender")
             return Discard()
 
+        token = get_challenge_token_from_subject(cleaned_subject)
+        sender = choose_response_sender(identity, mail_from, token)
         action = sender.get_action()
 
         if action == "confirm":
-            token = get_challenge_token_from_subject(cleaned_subject)
 
             if not services["validator"].validate_token(sender.email, token, sender.get_refs()):
                 # Reject the message
-                logger.info(f"{macros['i']} inbound invalid_response {mail_from} - message is response, but invalid")
+                logger.info(f"{macros['i']} inbound invalid_response {log_from} - message is response, but invalid")
                 return Reject()
 
-            if sender.is_never_allowed():
-                logger.info(f"{macros['i']} inbound never_allow {mail_from} - sender is in never_allow list")
+            if is_never_allowed(identity, mail_from):
+                logger.info(f"{macros['i']} inbound never_allow {log_from} - sender is in never_allow list")
                 return Discard()
 
-            logger.info(f"{macros['i']} inbound confirm {mail_from} - response is valid, confirming user")
+            logger.info(f"{macros['i']} inbound confirm {log_from} - response is valid, confirming user")
 
             # Mark the sender as valid
             sender.clear_references()
@@ -461,13 +550,13 @@ async def process_message(session: Session) -> Union[Accept, Reject, Discard]:
             await release_messages(sender)
 
         else:
-            logger.info(f"{macros['i']} inbound response {mail_from} - response is valid, but not confirming user")
+            logger.info(f"{macros['i']} inbound response {log_from} - response is valid, but not confirming user")
 
         # Always discard the message at this stage
         return Discard()
 
     # Anything else is just accepted
-    logger.info(f"{macros['i']} in-or-out allow from:{mail_from} - no challenge required")
+    logger.info(f"{macros['i']} in-or-out allow from:{log_from} - no challenge required")
     return Accept()
 
 

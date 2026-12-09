@@ -7,8 +7,8 @@ class MockHandler:
 
         self.stash = {
             defined_sender: [
-                ("a message", ["a@b.c", "d@e.f"]),
-                ("a message", ["a@b.c", "d@e.f"]),
+                ("a message", ["a@b.c", "d@e.f"], None, None),
+                ("a message", ["a@b.c", "d@e.f"], None, None),
             ]
         }
 
@@ -32,8 +32,10 @@ class MockHandler:
     def set_action_for_sender(self, sender: str, action: str, ref: str):
         self.actions[sender] = (action, ref)
 
-    def stash_message_for_sender(self, sender: str, msg: str, recipients: list[str]):
-        data = (msg, recipients)
+    def stash_message_for_sender(
+        self, sender: str, msg: str, recipients: list[str], envelope_from: str = None, header_from: str = None
+    ):
+        data = (msg, recipients, envelope_from, header_from)
 
         if sender in self.stash:
             self.stash[sender].append(data)
@@ -47,6 +49,6 @@ class MockHandler:
         else:
             emails = []
 
-        # Same shape as HandlerDb: (recipients, message)
-        for msg, recipients in emails:
-            yield (recipients, msg)
+        # Same shape as HandlerDb: (recipients, message, envelope_from)
+        for msg, recipients, envelope_from, _ in emails:
+            yield (recipients, msg, envelope_from)

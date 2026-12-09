@@ -152,10 +152,16 @@ class HandlerDb:
                     return False
 
     def stash_message_for_sender(
-        self, sender: str, msg: str, recipients: list[str]
+        self,
+        sender: str,
+        msg: str,
+        recipients: list[str],
+        envelope_from: Optional[str] = None,
+        header_from: Optional[str] = None,
     ) -> bool:
         """
-        Stores the message for the sender
+        Stores the message for the sender, with its envelope sender and
+        header From address as received
         """
         with get_db_pool(self.app_config["db"], "db").connection() as connection:
             with connection.cursor() as cursor:
@@ -163,11 +169,17 @@ class HandlerDb:
                     cursor.execute(
                         """
                         INSERT INTO stash
-                            (sender, recipients, message)
+                            (sender, recipients, message, envelope_from, header_from)
                             VALUES
-                                (%(sender)s, %(recipients)s, %(message)s)
+                                (%(sender)s, %(recipients)s, %(message)s, %(envelope_from)s, %(header_from)s)
                         """,
-                        {"sender": sender.lower(), "recipients": json.dumps(recipients), "message": msg}
+                        {
+                            "sender": sender.lower(),
+                            "recipients": json.dumps(recipients),
+                            "message": msg,
+                            "envelope_from": envelope_from,
+                            "header_from": header_from,
+                        }
                     )
                     connection.commit()
                     return True
@@ -178,9 +190,11 @@ class HandlerDb:
 
     def unstash_messages_for_sender(
         self, sender: str
-    ) -> Iterable[Tuple[str, list[str]]]:
+    ) -> Iterable[Tuple[list[str], str, Optional[str]]]:
         """
-        Yields the messages for the sender
+        Yields (recipients, message, envelope_from) for each message of the
+        sender. envelope_from is None for messages stashed before it was
+        recorded.
         """
         with get_db_pool(self.app_config["db"], "db").connection() as connection:
             with connection.cursor() as cursor:
@@ -188,15 +202,15 @@ class HandlerDb:
                     cursor.execute(
                         """
                         SELECT
-                            id, recipients, message
+                            id, recipients, message, envelope_from
                             FROM stash
                             WHERE sender=%(sender)s
                         """,
                         {"sender": sender.lower()}
                     )
 
-                    for (row_id, recipients, message) in cursor:
-                        yield (json.loads(recipients), message)
+                    for (row_id, recipients, message, envelope_from) in cursor:
+                        yield (json.loads(recipients), message, envelope_from)
 
                         # Use a different cursor to avoid clobbering the in-progress loop
                         connection.cursor().execute(
@@ -211,15 +225,15 @@ class HandlerDb:
                     cursor.execute(
                         """
                         SELECT
-                            id, recipients, message
+                            id, recipients, message, envelope_from
                             FROM stash_static
                             WHERE sender=%(sender)s
                         """,
                         {"sender": sender.lower()}
                     )
 
-                    for (row_id, recipients, message) in cursor:
-                        yield (json.loads(recipients), message)
+                    for (row_id, recipients, message, envelope_from) in cursor:
+                        yield (json.loads(recipients), message, envelope_from)
 
                         # Use a different cursor to avoid clobbering the in-progress loop
                         connection.cursor().execute(

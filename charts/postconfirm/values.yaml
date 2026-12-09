@@ -149,6 +149,18 @@ postconfirm:
   # Hold mail with at least this many X-Spam-Level stars without sending a
   # challenge. 0 turns it off.
   spam_hold_level: 0
+  # Use the header From as the sender when rspamd reports a DKIM pass for
+  # it. See "DKIM-verified sender" in the README for the rspamd and Postfix
+  # settings this needs before it is enabled. Both addresses are recorded
+  # with stashed mail whether or not it is enabled.
+  dkim_identity:
+    enabled: false
+    # The authserv-id of rspamd's Authentication-Results header (its first
+    # token). Required when enabled.
+    authserv_id: ""
+    # strict: the DKIM d= must equal the From domain. relaxed: it may also
+    # be a parent domain.
+    alignment: strict
   # smtp_auth:
   #   existingSecretName: smtp-credentials
   #   usernameKey: username
