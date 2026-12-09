@@ -26,6 +26,7 @@ from src.milter.processor import (
 )
 from src.sender import Sender
 from src.validator.validator import Validator
+from tests.helpers import RecordingRemailer
 from tests.mocks.challenge_handler import MockChallengeHandler
 from tests.mocks.sender_handler import MockHandler, defined_sender
 
@@ -327,6 +328,32 @@ class TestCriticalSectionsSurviveCancellation:
         await _cancel_while_sending(self.remailer, release_messages, sender)
 
         assert self.remailer.sent == [["a@b.c", "d@e.f"], ["a@b.c", "d@e.f"]]
+
+
+class TestReleaseMessages:
+    @pytest.fixture(autouse=True)
+    def setup_services(self):
+        self.remailer = RecordingRemailer()
+        services["remailer"] = self.remailer
+        yield
+        del services["remailer"]
+
+    @pytest.mark.asyncio
+    async def test_release_uses_stored_envelope(self):
+        sender = Sender("p@example.com", MockHandler())
+        sender.stash_message("m", ["list@ietf.org"], envelope_from="Bounces+X@list.example")
+
+        await release_messages(sender)
+
+        assert self.remailer.sent == [(["list@ietf.org"], "m", "Bounces+X@list.example")]
+
+    @pytest.mark.asyncio
+    async def test_release_without_stored_envelope_uses_key(self):
+        sender = Sender(defined_sender, MockHandler())
+
+        await release_messages(sender)
+
+        assert [envelope for (_, _, envelope) in self.remailer.sent] == [defined_sender, defined_sender]
 
 
 class TestHandleMessageErrors:

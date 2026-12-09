@@ -77,6 +77,14 @@ spec:
               value: {{ .Values.postconfirm.log_level }}
             - name: SPAM_HOLD_LEVEL
               value: '{{ .Values.postconfirm.spam_hold_level | default 0 }}'
+            {{- with .Values.postconfirm.dkim_identity }}
+            {{- if .enabled }}
+            - name: DKIM_AUTHSERV_ID
+              value: {{ required "postconfirm.dkim_identity.authserv_id is required when dkim_identity is enabled" .authserv_id | quote }}
+            - name: DKIM_ALIGNMENT
+              value: {{ .alignment | default "strict" | quote }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.postconfirm.smtp_auth }}
             - name: SMTP_USERNAME
               valueFrom:

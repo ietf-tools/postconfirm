@@ -54,7 +54,7 @@ async def test_unknown_spam_is_held_without_challenge(spam_hold):
     assert isinstance(response, Discard)
     assert spam_hold.remailer.sent == []
     assert SENDER_KEY not in spam_hold.handler.actions
-    [(_, recipients)] = spam_hold.handler.stash[SENDER_KEY]
+    [(_, recipients, _, _)] = spam_hold.handler.stash[SENDER_KEY]
     assert recipients == ["list@ietf.org", "other@example.org"]
 
 

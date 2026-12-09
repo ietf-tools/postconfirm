@@ -115,6 +115,8 @@ Configuration
 | bulk_regex          | string           | Case-insensitive pattern for `Precedence` values treated as automated. Defaults to `(junk\|list\|bulk\|auto_reply)`. Use `(?!)` to never match. |
 | auto_submitted_regex | string          | Case-insensitive pattern for `Auto-Submitted` values treated as automated. Defaults to any value other than `no`.   |
 | spam_hold_level     | integer          | Mail with at least this many `*` in `X-Spam-Level` is held without a challenge. See [Mail marked as spam](#mail-marked-as-spam). Defaults to 0 (off). |
+| dkim_authserv_id    | string           | The authserv-id of rspamd's `Authentication-Results` header. When set, a header From that rspamd verified with DKIM is used as the sender. See [DKIM-verified sender](#dkim-verified-sender). Defaults to empty (off). |
+| dkim_alignment      | string           | `strict`: the DKIM `d=` domain must equal the From domain. `relaxed`: it may also be a parent of the From domain. Defaults to `strict`. |
 
 ### Loop protection (RFC 3834)
 
@@ -129,6 +131,44 @@ A message is automated if it has an `Auto-Submitted` header with any value other
 ### Mail marked as spam
 
 When `spam_hold_level` is set, a message whose `X-Spam-Level` has at least that many `*` (added by the spam filter milter, which must run before postconfirm) is treated like automated mail: if the sender would otherwise be challenged, the mail is held without a challenge and the sender's state does not change. This stops challenges going to spammers. A person whose first message is marked will not hear back until they send an unmarked message, which is challenged as normal; confirming then releases both. If several `X-Spam-Level` headers are present the highest counts. A challenge reply that is itself marked still confirms the sender.
+
+### DKIM-verified sender
+
+By default the sender is the envelope sender (`MAIL FROM`). When `dkim_authserv_id` is set, the header From is used as the sender instead if all of these hold:
+
+* there is exactly one `From:` header, holding exactly one address;
+* there is exactly one `Authentication-Results` header whose authserv-id is `dkim_authserv_id`;
+* it reports `dkim=pass` for a signature whose `header.d` is a hostname aligned with the From domain (see `dkim_alignment`). Only the first `header.d` of each result is read, and quoted values (eg a selector containing spaces) are read whole.
+
+Otherwise, including `dkim=fail`, `temperror`, `permerror` and `none`, and mail rspamd did not mark, the envelope sender is used as before.
+
+The sender is what is looked up for accept, reject and discard, what the stash is kept under, and where the challenge is sent. Mail with a null return path, and outbound challenges, are always judged on the envelope.
+
+Senders who were confirmed or listed under their envelope address before this was turned on keep working: if the header From has no decision of its own (it is unknown, expired, or waiting on a challenge), an `accept`, `reject` or `discard` recorded for the envelope is used. `never_allow` applies if either address is listed. A challenge reply confirms whichever of the two addresses its token was sent to.
+
+Every stashed message records both its envelope sender and its header From (`stash.envelope_from` and `stash.header_from`, from `sql/0004.sql`). Released mail is sent with the envelope sender it arrived with, so bounces still go to the list or bulk sender's bounce address.
+
+Log lines keep the envelope sender where it was and add `identity:<address>` when the header From was used.
+
+**This trusts rspamd's header, so rspamd must remove forged ones.** postconfirm ignores the header if more than one carries the authserv-id, but cannot detect a single forged one. Before turning this on:
+
+* rspamd's `milter_headers` module must have `authentication-results` in `use`, and also in `authenticated_headers` and `local_headers`. Otherwise mail from authenticated or local clients is skipped, and any `Authentication-Results` header they include is passed through untouched. `remove_ar_from` must be unset, so that rspamd removes every existing `Authentication-Results` header.
+* Postfix's `milter_default_action` for rspamd must be `tempfail`, so that mail is never passed on unchecked while rspamd is down.
+* rspamd must run before postconfirm.
+* Released mail must not pass back through postconfirm (`smtp_host` must not run this milter). It is released with its original envelope sender, so if it came back and DKIM failed on the second pass it would be held again and challenged at that envelope.
+* Set `dkim_authserv_id` to the first token of the `Authentication-Results` header on a delivered message. rspamd uses the MTA name it is given, or its own hostname.
+
+Things that change once it is on:
+
+* Challenges go to the header From. Mail from a signed `noreply@` address is challenged there and the challenge is never read.
+* A mailing list that rewrites From to its own address, and signs it, is one sender: one confirmation covers every poster to that list.
+* A message genuinely signed by a confirmed sender is accepted even if someone else resends it.
+* The same person can be stored under both addresses, eg if verification fails temporarily for one message. Each address releases only its own stash.
+* `release_one.py`, `purge_stash.py` and `extract_confirmed_accounts.py` work with the sender, which is now the header From for verified mail.
+
+In the Helm chart this is off unless `postconfirm.dkim_identity.enabled` is `true`, which also requires `postconfirm.dkim_identity.authserv_id` (and optionally `alignment`). Both addresses are recorded with stashed mail whether or not it is enabled.
+
+Apply `sql/0004.sql` before deploying this version: postconfirm refuses to start if the database it can reach is missing these columns, since every stashed message would otherwise be lost.
 
 ### Legacy Configuration
 
@@ -227,6 +267,10 @@ Utilities
 This prints out the email addresses, one per line, that the postconfirm system (including legacy) has marked as having confirmed their email address (ie they are in the `accept` state.) This does not include entries imported from the accept lists.
 
 This can be used to regenerate the file used for the `confirmlist`.
+
+### release_one
+
+This releases the stashed messages for one sender, given as an argument. For mail whose header From was verified (see [DKIM-verified sender](#dkim-verified-sender)) this is the header From address, not the envelope sender.
 
 ### purge_stash
 

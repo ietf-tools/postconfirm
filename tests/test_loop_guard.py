@@ -27,7 +27,7 @@ async def test_unknown_automated_is_held_without_challenge(milter, headers):
     assert isinstance(response, Discard)
     assert milter.remailer.sent == []
     assert SENDER_KEY not in milter.handler.actions
-    [(_, recipients)] = milter.handler.stash[SENDER_KEY]
+    [(_, recipients, _, _)] = milter.handler.stash[SENDER_KEY]
     assert recipients == ["list@ietf.org", "other@example.org"]
 
 

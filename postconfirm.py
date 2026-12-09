@@ -11,7 +11,7 @@ from src.milter import get_remail_sender_domain, handle
 from src.remailer import Remailer
 from src.validator import Validator
 from src.challenge import init_handlers as init_challenge_handlers
-from src.db import close_db_pools
+from src.db import check_schema, close_db_pools
 
 from src import services
 
@@ -68,6 +68,10 @@ async def main():
     # Challenges take their Message-ID domain from remail_sender, so refuse
     # to start without one rather than fail on every challenge
     get_remail_sender_domain(app_config)
+
+    # Stashing writes columns added by sql/0004.sql. Without them every
+    # stashed message would be lost, so refuse to start.
+    check_schema(app_config.get("db", {}))
 
     # Set up a services registry
     services["app_config"] = app_config

@@ -180,15 +180,26 @@ class Sender:
 
         return old_refs
 
-    def stash_message(self, msg: str, recipients: list[str], reference: str = None) -> str:
+    def stash_message(
+        self,
+        msg: str,
+        recipients: list[str],
+        reference: str = None,
+        envelope_from: Optional[str] = None,
+        header_from: Optional[str] = None,
+    ) -> str:
         """
         Stashes the email message so that it can be released after confirmation.
+
+        envelope_from is used as the envelope sender when the message is
+        released, so it keeps its original return path. header_from is
+        recorded alongside it.
 
         Returns the reference to be used for the confirmation
         """
         logger.debug("Stashing message for %(email)s", {"email": self.email})
 
-        self.handler.stash_message_for_sender(self.email, msg, recipients)
+        self.handler.stash_message_for_sender(self.email, msg, recipients, envelope_from, header_from)
 
         if reference:
             self.add_reference(reference)
@@ -198,19 +209,26 @@ class Sender:
         else:
             return self.get_refs()
 
-    def hold_message(self, msg: str, recipients: list[str]) -> None:
+    def hold_message(
+        self,
+        msg: str,
+        recipients: list[str],
+        envelope_from: Optional[str] = None,
+        header_from: Optional[str] = None,
+    ) -> None:
         """
         Stashes the email message without starting a confirmation, so the
         action and references of the sender do not change.
         """
         logger.debug("Holding message for %(email)s", {"email": self.email})
 
-        self.handler.stash_message_for_sender(self.email, msg, recipients)
+        self.handler.stash_message_for_sender(self.email, msg, recipients, envelope_from, header_from)
 
-    def unstash_messages(self) -> Iterable[tuple[str, str]]:
+    def unstash_messages(self) -> Iterable[tuple[list[str], str, Optional[str]]]:
         """
-        Iterates over the stashed email messages, yielding a tuple
-        of the message and the recipients.
+        Iterates over the stashed email messages, yielding a tuple of the
+        recipients, the message and the envelope sender it arrived with
+        (None if that was not recorded).
 
         After each message has been returned it will be removed from the stash.
         """
