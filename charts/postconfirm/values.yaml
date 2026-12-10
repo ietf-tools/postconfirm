@@ -185,10 +185,30 @@ postconfirm:
 filebeat:
   filebeatVersion: 9.3.3
   enabled: false
-  tlsCA: false
   loggingHostname: my-postfix
+  # The Logstash servers to send the logs to. Each destination gets its own
+  # filebeat sidecar (filebeat-<name>), so every one receives every log
+  # line, and one that is down holds back only its own sidecar.
+  #   - name: logstash           # lowercase letters, digits and '-', at most
+  #                              # 40 characters; unique
+  #     host: 192.0.2.10
+  #     port: 5044               # default 5044
+  #     ssl:
+  #       enabled: true          # default false
+  #       verificationMode: full # full (default), strict, certificate or none
+  #       ca: |                  # PEM of the CA that signed the server's
+  #         -----BEGIN CERTIFICATE-----   # certificate; empty: the system CAs
+  #         ...
+  #       existingSecret: logstash-client # for mTLS: a Secret holding the
+  #                              # client certificate and key as tls.crt and
+  #                              # tls.key (a kubernetes.io/tls Secret)
+  # When empty, logstashHost, logstashPort and tlsCA below make one
+  # destination named "logstash".
+  destinations: []
+  # Deprecated: use destinations. Read only when destinations is empty.
   logstashHost: 127.0.0.1
   logstashPort: 5044
+  tlsCA: false
   logstashTags:
     - postfix
   filePaths:
