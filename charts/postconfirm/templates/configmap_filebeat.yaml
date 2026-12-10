@@ -4,51 +4,27 @@ kind: ConfigMap
 metadata:
   name: {{ include "postconfirm.fullname" . }}-filebeat-config
 data:
-  filebeat.yml: |
-    filebeat.inputs:
-    - type: filestream
-      tags:
-        {{- with .Values.filebeat.logstashTags }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      id: postconfirm
-      enabled: true
-      paths:
-        {{- with .Values.filebeat.filePaths }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
-      # Lines that don't start with a timestamp (e.g. tracebacks) belong
-      # to the previous entry
-      parsers:
-      - multiline:
-          type: pattern
-          pattern: '^[A-Z][a-z]{2} \d{2} \d{2}:\d{2}:\d{2} '
-          negate: true
-          match: after
-      processors:
-      - add_fields:
-          target: ''
-          fields:
-            hostname: "{{ .Values.filebeat.loggingHostname }}"
+  {{- range $d := (include "postconfirm.filebeatDestinations" . | fromYaml).destinations }}
+  {{ $d.name }}.yml: |
+    {{- include "postconfirm.filebeatInputs" $ | nindent 4 }}
     output:
       logstash:
         enabled: true
-        hosts: [ "{{ .Values.filebeat.logstashHost }}:{{ .Values.filebeat.logstashPort }}" ]
-        {{- if .Values.filebeat.tlsCA }}
+        hosts: [ "{{ $d.host }}:{{ $d.port }}" ]
+        {{- if $d.ssl.enabled }}
         ssl.enabled: true
-        ssl.verification_mode: certificate  # Verifies CA but not hostname
+        ssl.verification_mode: {{ $d.ssl.verificationMode }}
+        {{- if $d.ssl.ca }}
         ssl.certificate_authorities: ["/etc/filebeat/ca.pem"]
-        ssl.client_authentication: "none"
         {{- end }}
-
-{{- if .Values.filebeat.tlsCA }}
----
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "postconfirm.fullname" . }}-filebeat-ca
-data:
-  ca.pem: |
-    {{- .Values.filebeat.tlsCA | nindent 4 }}
-{{- end }}
+        {{- if $d.ssl.existingSecret }}
+        ssl.certificate: /etc/filebeat/tls/tls.crt
+        ssl.key: /etc/filebeat/tls/tls.key
+        {{- end }}
+        {{- end }}
+  {{- if and $d.ssl.enabled $d.ssl.ca }}
+  {{ $d.name }}-ca.pem: |
+    {{- $d.ssl.ca | nindent 4 }}
+  {{- end }}
+  {{- end }}
 {{- end }}
