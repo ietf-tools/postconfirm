@@ -1,0 +1,15 @@
+{{- if .Values.vector.enabled -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "postconfirm.fullname" . }}-vector-config
+data:
+  vector.yaml: |
+    {{- include "postconfirm.vectorConfig" . | nindent 4 }}
+  {{- range $d := (include "postconfirm.vectorDestinations" . | fromYaml).destinations }}
+  {{- if and $d.ssl.enabled $d.ssl.ca }}
+  {{ $d.name }}-ca.pem: |
+    {{- $d.ssl.ca | nindent 4 }}
+  {{- end }}
+  {{- end }}
+{{- end }}

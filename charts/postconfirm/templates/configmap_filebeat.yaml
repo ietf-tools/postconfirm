@@ -1,4 +1,4 @@
-{{- if .Values.filebeat.enabled -}}
+{{- if include "postconfirm.filebeatOn" . -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
