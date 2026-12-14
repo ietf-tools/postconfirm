@@ -226,8 +226,8 @@ vector:
     tag: 0.63.0-distroless-libc
     pullPolicy: IfNotPresent
   # The Logstash http inputs to send the logs to. One vector sends to all of
-  # them; each has its own disk buffer, so one that is down holds back only
-  # its own sends, until its buffer is full.
+  # them, each through its own memory buffer. A destination that is down
+  # holds back the others once its buffer is full.
   #   - name: logstash           # lowercase letters, digits and '-', at most
   #                              # 40 characters; unique
   #     host: 192.0.2.10
@@ -242,9 +242,10 @@ vector:
   #       existingSecret: logstash-client # for mTLS: a Secret holding the
   #                              # client certificate and key as tls.crt and
   #                              # tls.key (a kubernetes.io/tls Secret)
-  #     bufferMaxBytes: 268435488 # the disk buffer's size; default and
-  #                              # smallest 268435488 (256 MiB). It takes
-  #                              # space only while the destination lags.
+  #     bufferMaxEvents: 10000 # lines held in memory for this destination
+  #                              # (default 10000). When it is full, vector
+  #                              # stops reading until the destination
+  #                              # catches up.
   destinations: []
   # The hostname field on every event: the cluster's name for itself (the
   # pod's own name goes in host.name). Logstash keys the postfix aggregate
@@ -255,6 +256,6 @@ vector:
     - k8s
   filePaths:
     - /var/log/postconfirm/postconfirm.log
-  # Vector keeps its checkpoints (how far each file has been sent) and disk
-  # buffers in an emptyDir, which lasts as long as the pod, as the logs do.
+  # Vector keeps its checkpoints (how far each file has been sent) in an
+  # emptyDir, which lasts as long as the pod, as the logs do.
   resources: {}

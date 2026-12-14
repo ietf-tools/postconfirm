@@ -175,7 +175,7 @@ spec:
       {{- end }}
       {{- end }}
       {{- if .Values.vector.enabled }}
-      # one vector for every destination: each has its own disk buffer
+      # one vector for every destination, each with its own memory buffer
       - name: vector
         image: "{{ .Values.vector.image.repository }}:{{ .Values.vector.image.tag }}"
         imagePullPolicy: {{ .Values.vector.image.pullPolicy }}
@@ -191,7 +191,7 @@ spec:
           - name: logs
             mountPath: /var/log
             readOnly: true
-          # checkpoints and disk buffers
+          # checkpoints
           - name: vector-data
             mountPath: /var/lib/vector
           - name: vector-config
