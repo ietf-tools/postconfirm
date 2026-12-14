@@ -158,12 +158,12 @@ filebeat.inputs:
 The Logstash http inputs vector sends to, as YAML: {destinations: [...]}.
 Use it as (include "postconfirm.vectorDestinations" . | fromYaml).destinations.
 
-One vector sidecar sends to every destination. Each has its own disk buffer,
-so one that is down holds back only its own sends until its buffer is full.
+One vector sidecar sends to every destination, each through its own memory
+buffer. One that is down holds back the others once its buffer is full.
 
 Fills in the defaults (port 8443, path /, ssl.verificationMode full, a
-256 MiB buffer) and fails the render on a missing or repeated name, a
-missing host or a buffer smaller than vector accepts.
+buffer of 10000 lines) and fails the render on a missing or repeated name,
+a missing host, or the old bufferMaxBytes setting.
 */}}
 {{- define "postconfirm.vectorDestinations" -}}
 {{- $out := list -}}
@@ -188,13 +188,13 @@ missing host or a buffer smaller than vector accepts.
 {{- if and $ssl.existingSecret (not $ssl.enabled) -}}
 {{- fail (printf "vector.destinations[%d] (%s): ssl.existingSecret needs ssl.enabled: true" $i $name) -}}
 {{- end -}}
-{{- $buffer := int64 ($d.bufferMaxBytes | default 268435488) -}}
-{{- if lt $buffer 268435488 -}}
-{{- fail (printf "vector.destinations[%d] (%s): bufferMaxBytes must be at least 268435488 (256 MiB), vector's smallest disk buffer" $i $name) -}}
+{{- if hasKey $d "bufferMaxBytes" -}}
+{{- fail (printf "vector.destinations[%d] (%s): bufferMaxBytes is gone: the buffer is in memory now, sized in lines by bufferMaxEvents" $i $name) -}}
 {{- end -}}
+{{- $buffer := int64 ($d.bufferMaxEvents | default 10000) -}}
 {{- $path := $d.path | default "/" | toString -}}
 {{- if not (hasPrefix "/" $path) -}}{{- $path = printf "/%s" $path -}}{{- end -}}
-{{- $o := dict "name" $name "host" $host "port" ($d.port | default 8443) "path" $path "ssl" $ssl "bufferMaxBytes" $buffer -}}
+{{- $o := dict "name" $name "host" $host "port" ($d.port | default 8443) "path" $path "ssl" $ssl "bufferMaxEvents" $buffer -}}
 {{- $out = append $out $o -}}
 {{- end -}}
 {{- if not $out -}}
@@ -218,8 +218,9 @@ whichever of the two sent it.
 {{- end -}}
 # an emptyDir, which lasts as long as the pod, as the logs do
 data_dir: /var/lib/vector
-# a file's checkpoint (how far it has been sent) moves on only once its lines
-# are in every destination's disk buffer
+# a file's checkpoint (how far it has been sent) moves on only once every
+# destination has accepted its lines, so lines still in a memory buffer when
+# vector stops are read again when it starts
 acknowledgements:
   enabled: true
 api:
@@ -281,9 +282,12 @@ sinks:
       # one request at a time, retried until it succeeds, so the lines of a
       # postfix queue id reach Logstash in order
       concurrency: 1
+    # in memory: a disk buffer (vector 0.63.0) was seen to hold lines without
+    # ever sending them. The acknowledgements above make up for losing the
+    # disk copy: unsent lines are read from the file again after a restart.
     buffer:
-      type: disk
-      max_size: {{ int64 $d.bufferMaxBytes }}
+      type: memory
+      max_events: {{ int64 $d.bufferMaxEvents }}
       when_full: block
     {{- if $d.ssl.enabled }}
     tls:
