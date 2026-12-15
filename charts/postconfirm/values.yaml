@@ -227,7 +227,8 @@ vector:
     pullPolicy: IfNotPresent
   # The Logstash http inputs to send the logs to. One vector sends to all of
   # them, each through its own memory buffer. A destination that is down
-  # holds back the others once its buffer is full.
+  # holds back the others once its buffer is full, unless it sets
+  # bufferWhenFull: drop_newest.
   #   - name: logstash           # lowercase letters, digits and '-', at most
   #                              # 40 characters; unique
   #     host: 192.0.2.10
@@ -243,9 +244,14 @@ vector:
   #                              # client certificate and key as tls.crt and
   #                              # tls.key (a kubernetes.io/tls Secret)
   #     bufferMaxEvents: 10000 # lines held in memory for this destination
-  #                              # (default 10000). When it is full, vector
+  #                              # (default 10000)
+  #     bufferWhenFull: block    # when that buffer is full: block (default)
   #                              # stops reading until the destination
-  #                              # catches up.
+  #                              # catches up, which holds back every
+  #                              # destination; drop_newest drops the
+  #                              # lines it has no room for, so the others
+  #                              # carry on. Dropped lines are not sent to
+  #                              # this destination again.
   destinations: []
   # The hostname field on every event: the cluster's name for itself (the
   # pod's own name goes in host.name). Logstash keys the postfix aggregate

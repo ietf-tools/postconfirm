@@ -159,11 +159,14 @@ The Logstash http inputs vector sends to, as YAML: {destinations: [...]}.
 Use it as (include "postconfirm.vectorDestinations" . | fromYaml).destinations.
 
 One vector sidecar sends to every destination, each through its own memory
-buffer. One that is down holds back the others once its buffer is full.
+buffer. When a buffer is full, bufferWhenFull decides: block (the default)
+stops reading, which holds back every destination; drop_newest drops that
+destination's new lines and lets the others carry on.
 
 Fills in the defaults (port 8443, path /, ssl.verificationMode full, a
-buffer of 10000 lines) and fails the render on a missing or repeated name,
-a missing host, or the old bufferMaxBytes setting.
+buffer of 10000 lines that blocks when full) and fails the render on a
+missing or repeated name, a missing host, an unknown bufferWhenFull, or
+the old bufferMaxBytes setting.
 */}}
 {{- define "postconfirm.vectorDestinations" -}}
 {{- $out := list -}}
@@ -192,9 +195,13 @@ a missing host, or the old bufferMaxBytes setting.
 {{- fail (printf "vector.destinations[%d] (%s): bufferMaxBytes is gone: the buffer is in memory now, sized in lines by bufferMaxEvents" $i $name) -}}
 {{- end -}}
 {{- $buffer := int64 ($d.bufferMaxEvents | default 10000) -}}
+{{- $whenFull := $d.bufferWhenFull | default "block" | toString -}}
+{{- if not (has $whenFull (list "block" "drop_newest")) -}}
+{{- fail (printf "vector.destinations[%d] (%s): bufferWhenFull must be block or drop_newest" $i $name) -}}
+{{- end -}}
 {{- $path := $d.path | default "/" | toString -}}
 {{- if not (hasPrefix "/" $path) -}}{{- $path = printf "/%s" $path -}}{{- end -}}
-{{- $o := dict "name" $name "host" $host "port" ($d.port | default 8443) "path" $path "ssl" $ssl "bufferMaxEvents" $buffer -}}
+{{- $o := dict "name" $name "host" $host "port" ($d.port | default 8443) "path" $path "ssl" $ssl "bufferMaxEvents" $buffer "bufferWhenFull" $whenFull -}}
 {{- $out = append $out $o -}}
 {{- end -}}
 {{- if not $out -}}
@@ -288,7 +295,9 @@ sinks:
     buffer:
       type: memory
       max_events: {{ int64 $d.bufferMaxEvents }}
-      when_full: block
+      # block: stop reading until this destination catches up, which holds
+      # back the others; drop_newest: drop its new lines, the others carry on
+      when_full: {{ $d.bufferWhenFull }}
     {{- if $d.ssl.enabled }}
     tls:
       {{- if $d.ssl.ca }}
