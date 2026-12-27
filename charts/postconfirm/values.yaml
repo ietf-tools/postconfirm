@@ -56,6 +56,27 @@ service:
   # This sets the ports more information can be found here: https://kubernetes.io/docs/concepts/services-networking/service/#field-spec-ports
   port: 1999
 
+# Ready when postconfirm answers a milter handshake. It serves every session
+# from one event loop, so this fails when anything blocks the loop. The database
+# is not checked: without it postconfirm answers 4xx itself.
+readinessProbe:
+  exec:
+    command: ["/app/milter-health.sh", "1999", "8"]
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 10
+  failureThreshold: 3
+
+# The same check, but slow to act: it restarts the container only after about
+# five minutes without an answer. Set to null to turn a probe off.
+livenessProbe:
+  exec:
+    command: ["/app/milter-health.sh", "1999", "8"]
+  initialDelaySeconds: 60
+  periodSeconds: 30
+  timeoutSeconds: 10
+  failureThreshold: 10
+
 resources: {}
   # We usually recommend not to specify default resources and to leave this as a conscious
   # choice for the user. This also increases chances charts run on environments with little
