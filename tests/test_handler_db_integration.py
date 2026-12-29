@@ -126,6 +126,36 @@ class TestCheckSchema:
             check_schema(db_config)
 
 
+class TestAllowlistedWhileWaiting:
+    def test_sync_upsert_keeps_the_reference(self, db_config, handler):
+        """
+        The upsert is the one in mail-support-scripts' global-allowlist-sync.
+        A reply can only release the stash if the reference survives it.
+        """
+        validator = _make_validator()
+        sender = Sender("someone@example.org", handler)
+        sender.stash_message("a message", ["list@ietf.org"], "ref1")
+        token = validator.get_token(sender.get_email(), "list@ietf.org", "ref1")
+
+        with psycopg.connect(
+            dbname=db_config["name"], host=db_config["host"], port=db_config["port"],
+            user=db_config["user"], password=db_config["password"], autocommit=True,
+        ) as connection:
+            connection.execute(
+                """
+                INSERT INTO senders (sender, action, source, type)
+                VALUES (%s, 'accept', 'global-allowlist', 'E')
+                ON CONFLICT (sender) DO UPDATE SET action = 'accept', source = 'global-allowlist'
+                """,
+                ("someone@example.org",),
+            )
+
+        reply = Sender("someone@example.org", handler)
+        assert reply.get_action() == "accept"
+        assert validator.validate_token(reply.get_email(), token, reply.get_refs()) is True
+        assert len(list(reply.unstash_messages())) == 1
+
+
 class TestRechallenge:
     def test_new_references_replace_old_ones(self, handler):
         handler.set_action_for_sender("someone@example.org", "expired", None)

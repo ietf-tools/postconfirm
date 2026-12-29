@@ -350,22 +350,37 @@ def choose_sender(identity: Optional[str], mail_from: str) -> Sender:
     return sender
 
 
+def response_confirms_sender(sender: Sender, token: Optional[str]) -> bool:
+    """
+    Returns True if the token answers a challenge that was sent to the sender.
+
+    The sender is normally "confirm", but may have been allowlisted since the
+    challenge was sent (eg by a sync that writes to the senders table). They
+    are then "accept" but keep the reference, and may still have stashed mail.
+    """
+    return sender.get_action() in ("confirm", "accept") and services["validator"].validate_token(
+        sender.email, token, sender.get_refs()
+    )
+
+
 def choose_response_sender(identity: Optional[str], mail_from: str, token: Optional[str]) -> Sender:
     """
     Returns the sender a challenge response is for, out of the verified
     header From and the envelope sender. The challenge may have gone to
     either, eg if DKIM verification failed for the original message but not
     for the reply, and both may be waiting for one. The token is a hash of
-    the address it was sent to, so the sender it validates for is chosen.
-    If it validates for neither, the first one waiting is returned, so that
-    the response is rejected as invalid.
+    the address it was sent to, so the sender it validates for is chosen,
+    including one accepted since the challenge was sent. If it validates for
+    neither, the first one waiting is returned, so that the response is
+    rejected as invalid.
     """
     candidates = [get_sender(address) for address in (identity, mail_from) if address]
-    waiting = [candidate for candidate in candidates if candidate.get_action() == "confirm"]
 
-    for candidate in waiting:
-        if services["validator"].validate_token(candidate.email, token, candidate.get_refs()):
+    for candidate in candidates:
+        if response_confirms_sender(candidate, token):
             return candidate
+
+    waiting = [candidate for candidate in candidates if candidate.get_action() == "confirm"]
 
     return waiting[0] if waiting else candidates[0]
 
@@ -405,8 +420,10 @@ async def process_message(session: Session) -> Union[Accept, Reject, Discard]:
     The other case is that this is a challenge response. If the sender is
     "confirm" and the response is correct then the stashed mails are
     resent. The challenge response is then discarded. If the challenge
-    response fails then the mail is rejected. If the sender is in any
-    other state then the response is simply discarded.
+    response fails then the mail is rejected. If the sender became "accept"
+    after the challenge was sent then a correct response also resends the
+    stashed mails, and any other is discarded. If the sender is in any other
+    state then the response is simply discarded.
 
     Mail with a null return path can never be challenged, so it is rejected
     if a destination requires a challenge and accepted otherwise.
@@ -527,14 +544,8 @@ async def process_message(session: Session) -> Union[Accept, Reject, Discard]:
 
         token = get_challenge_token_from_subject(cleaned_subject)
         sender = choose_response_sender(identity, mail_from, token)
-        action = sender.get_action()
 
-        if action == "confirm":
-
-            if not services["validator"].validate_token(sender.email, token, sender.get_refs()):
-                # Reject the message
-                logger.info(f"{macros['i']} inbound invalid_response {log_from} - message is response, but invalid")
-                return Reject()
+        if response_confirms_sender(sender, token):
 
             if is_never_allowed(identity, mail_from):
                 logger.info(f"{macros['i']} inbound never_allow {log_from} - sender is in never_allow list")
@@ -548,6 +559,11 @@ async def process_message(session: Session) -> Union[Accept, Reject, Discard]:
 
             # Release the messages
             await release_messages(sender)
+
+        elif sender.get_action() == "confirm":
+            # Reject the message
+            logger.info(f"{macros['i']} inbound invalid_response {log_from} - message is response, but invalid")
+            return Reject()
 
         else:
             logger.info(f"{macros['i']} inbound response {log_from} - response is valid, but not confirming user")
